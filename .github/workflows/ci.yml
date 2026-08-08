@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate legacy API syntax
+        run: node --check psih/index.js
+
+      - name: Validate Bash
+        run: bash -n deploy.sh
+
+      - name: ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          shellcheck deploy.sh
+
+      - name: Reject sensitive artifact names
+        shell: bash
+        run: |
+          set -euo pipefail
+          forbidden="$(find . -type f \
+            \( -name 'psihDispBaza*.json' \
+               -o -name 'backup_*.sql' \
+               -o -name '*.pem' \
+               -o -name '*.pfx' \
+               -o -path './secrets/*.txt' \
+               -o -name '.env' \) -print)"
+          if [[ -n "$forbidden" ]]; then
+            echo "Forbidden files found:"
+            echo "$forbidden"
+            exit 1
+          fi
+
+      - name: Prepare dummy CI secrets
+        run: |
+          printf 'ci-root-password' > secrets/filial1_db_root_password.txt
+          printf 'ci-user-password' > secrets/filial1_db_password.txt
+
+      - name: Validate Docker Compose
+        run: docker compose --env-file .env.example -p filial1 config --quiet
+
+      - name: Build API image
+        run: docker build -t dispancer-containerization-ci .

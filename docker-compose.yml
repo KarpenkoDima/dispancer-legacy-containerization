@@ -1,0 +1,90 @@
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD_FILE: /run/secrets/db_password
+    volumes:
+      - legacy_db_data:/var/lib/mysql
+      - ${INIT_SQL_FILE}:/docker-entrypoint-initdb.d/001-init.sql:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "--silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    secrets:
+      - db_root_password
+      - db_password
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_USER: ${DB_USER}
+      DB_NAME: ${DB_NAME}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "3000"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik-public"
+      - "traefik.http.routers.${FILIAL_ID}.rule=Host(`${FILIAL_ID}.dispancer.local`)"
+      - "traefik.http.routers.${FILIAL_ID}.entrypoints=web"
+      - "traefik.http.services.${FILIAL_ID}.loadbalancer.server.port=3000"
+    networks:
+      - internal
+      - traefik-public
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/health/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    secrets:
+      - db_password
+
+  adminer:
+    image: adminer:latest
+    restart: unless-stopped
+    profiles: ["tools"]
+    networks:
+      - internal
+      - traefik-public
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik-public"
+      - "traefik.http.routers.${FILIAL_ID}-adminer.rule=Host(`${FILIAL_ID}-adminer.dispancer.local`)"
+      - "traefik.http.routers.${FILIAL_ID}-adminer.entrypoints=web"
+      - "traefik.http.services.${FILIAL_ID}-adminer.loadbalancer.server.port=8080"
+
+volumes:
+  legacy_db_data:
+
+networks:
+  internal:
+    internal: true
+  traefik-public:
+    external: true
+
+secrets:
+  db_root_password:
+    file: ${SECRETS_DIR}/${FILIAL_ID}_db_root_password.txt
+  db_password:
+    file: ${SECRETS_DIR}/${FILIAL_ID}_db_password.txt

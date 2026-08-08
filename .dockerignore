@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+.gitattributes
+.env
+.env.*
+secrets/
+db/
+docs/
+traefik-gateway/
+README.md
+SECURITY.md
+*.sql
+*.md
+node_modules/
+psih/public/assets/psihDispBaza*.json
