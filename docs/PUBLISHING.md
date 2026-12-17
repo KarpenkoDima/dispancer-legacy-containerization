@@ -22,26 +22,22 @@ find . -type f \
 
 Expected output: empty.
 
-## 1. Regenerate the dependency lock
+## 1. Dependency lock
 
-The inherited lock file did not match `package.json`, so it was deliberately removed from the sanitized snapshot.
+The inherited lock file did not match `package.json`, so it was replaced with a freshly
+generated `psih/package-lock.json`. The Dockerfile installs dependencies with
+`npm ci --omit=dev`, so every build uses exactly the pinned versions.
 
-On a machine with normal access to the npm registry:
+To upgrade dependencies deliberately:
 
 ```bash
 cd psih
-npm install
+npm install --package-lock-only
 npm run check
 cd ..
 ```
 
-After validating the application, commit the generated `psih/package-lock.json` and change the Dockerfile dependency step to:
-
-```dockerfile
-COPY ./psih/package*.json ./
-RUN npm ci --omit=dev --no-audit --no-fund \
-    && npm cache clean --force
-```
+Then rebuild, run the smoke test below and commit the updated lock file.
 
 ## 2. Smoke-test Docker locally
 

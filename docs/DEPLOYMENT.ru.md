@@ -92,7 +92,7 @@ filial1.*    filial7.*   ...
 - Production SQL dump хранится **вне Git** и передаётся через `INIT_SQL_FILE=/secure/path/file.sql`.
 - Public repository содержит только `db/init-demo.sql` с синтетическими записями.
 - `.env.filialN` и `secrets/*.txt` создаются локально и игнорируются Git.
-- Унаследованный `package-lock.json` был рассинхронизирован с `package.json`, поэтому в sanitized snapshot он не переносится. Перед production dependency upgrade lock-файл нужно перегенерировать и после проверки перейти на `npm ci`.
+- Унаследованный `package-lock.json` был рассинхронизирован с `package.json`, поэтому он заменён свежесгенерированным `psih/package-lock.json`; образ собирается через `npm ci --omit=dev` строго по зафиксированным версиям.
 
 ---
 
@@ -419,19 +419,19 @@ docker compose --env-file .env.filialN -p filialN down -v
 
 ---
 
-### Устаревший или отсутствующий `package-lock.json`
-В исходном legacy snapshot lock-файл не соответствовал текущему `package.json`, поэтому public sanitized snapshot его не переносит.
-
-Перед production dependency upgrade:
+### Обновление зависимостей и `package-lock.json`
+Образ собирается через `npm ci`, поэтому версии берутся строго из `psih/package-lock.json`. Чтобы осознанно обновить зависимости:
 ```bash
 cd ./psih
-rm -f package-lock.json
-npm install
+npm install --package-lock-only
 npm run check
 cd ..
 ```
 
-После проверки приложения закоммитьте новый `package-lock.json` и замените в Dockerfile `npm install --omit=dev` на `npm ci --omit=dev`. Не переносите старый lock из `public/`.
+После проверки (`./deploy.sh N`, `curl -f http://filialN.dispancer.local/health/ready`) закоммитьте обновлённый `package-lock.json`. Не переносите старый lock из legacy snapshot.
+
+### API в состоянии `unhealthy`, в логах `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`
+MySQL 8 использует `caching_sha2_password`. Без TLS драйвер `mysql2` 3.x должен запросить RSA-ключ сервера, а по умолчанию это запрещено. В `psih/index.js` пул создаётся с `allowPublicKeyRetrieval: true`; это допустимо, потому что БД доступна только из приватной сети `internal` филиала. Не удаляйте эту опцию без перехода на TLS-подключение к БД.
 
 ---
 
@@ -509,7 +509,7 @@ node_modules/
 **Не использовать одни и те же пароли для разных филиалов** — скрипт генерирует
 уникальные пароли автоматически, не подменяйте их вручную.
 
-**Не коммитить рассинхронизированный lock-файл.** В исходном legacy snapshot lock не соответствовал `package.json`. Для production dependency upgrade сначала перегенерируйте lock, проверьте приложение и только потом используйте `npm ci`.
+**Не коммитить рассинхронизированный lock-файл.** `package-lock.json` должен соответствовать `package.json`, иначе `npm ci` при сборке образа завершится ошибкой. Обновляйте lock только вместе с проверкой приложения.
 
 **Не открывать порт 3306 наружу** — секция `ports:` у сервиса `db` должна
 отсутствовать. БД должна быть доступна только внутри сети `internal`.

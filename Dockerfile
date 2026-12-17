@@ -4,11 +4,9 @@ FROM node:22-alpine
 
 WORKDIR /usr/src/app
 
-# Install only runtime dependencies. The inherited lock file was stale and is intentionally
-# not included in this sanitized portfolio snapshot. Regenerate a lock file before a
-# production dependency upgrade and switch this step to `npm ci --omit=dev`.
-COPY ./psih/package.json ./
-RUN npm install --omit=dev --no-audit --no-fund \
+# Install only runtime dependencies, exactly as pinned by the lock file.
+COPY ./psih/package.json ./psih/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
     && npm cache clean --force
 
 COPY ./psih/ ./

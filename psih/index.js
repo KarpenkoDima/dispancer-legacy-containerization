@@ -33,7 +33,13 @@ const pool = mysql.createPool({
   password: getDbPassword(),
   waitForConnections: true,
   connectionLimit: 10,
-  queueLimit: 0
+  queueLimit: 0,
+  // MySQL 8 authenticates with caching_sha2_password. After a server restart its
+  // auth cache is empty, so a non-TLS client must fetch the server's RSA public key.
+  // mysql2 >= 3.x refuses that by default, which leaves /health/ready at 503 forever.
+  // The DB is only reachable on the filial's private `internal: true` network, so the
+  // key-substitution risk is limited to that network.
+  allowPublicKeyRetrieval: true
 });
 
 // The API contract below is inherited legacy behavior. The containerization project
