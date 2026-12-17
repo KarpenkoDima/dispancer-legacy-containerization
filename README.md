@@ -4,7 +4,7 @@
 
 > This repository demonstrates the **infrastructure modernization layer** around an inherited legacy application. The original Angular frontend, Node.js API contract and MySQL schema were inherited; the modernization work focuses on containerization, centralized deployment, isolation and routing.
 
-[Русское руководство по развёртыванию](docs/DEPLOYMENT.ru.md) · [Legacy limitations](docs/LEGACY_LIMITATIONS.md) · [Security notes](SECURITY.md) · [Publishing checklist](docs/PUBLISHING.md)
+[Русское руководство по развёртыванию](docs/DEPLOYMENT.ru.md) · [Учебная лаборатория (упражнения)](docs/LEARNING_LAB.ru.md) · [Legacy limitations](docs/LEGACY_LIMITATIONS.md) · [Security notes](SECURITY.md) · [Publishing checklist](docs/PUBLISHING.md)
 
 ## Why this project exists
 
@@ -106,6 +106,7 @@ Important properties:
 │   └── 010-app-grants.sh         # first-init: least-privilege DB grants
 ├── docs/
 │   ├── DEPLOYMENT.ru.md
+│   ├── LEARNING_LAB.ru.md       # hands-on exercises: break → diagnose → fix
 │   ├── LEGACY_LIMITATIONS.md
 │   ├── MIGRATION_STORY.ru.md
 │   ├── ProblemWithPorts.md
