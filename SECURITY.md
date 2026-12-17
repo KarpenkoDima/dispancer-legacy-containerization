@@ -35,7 +35,7 @@ INIT_SQL_FILE=/secure/dispancer/filial7.sql ./deploy.sh 7
 
 ## Application security limitation
 
-The inherited application does not implement application-level authentication and authorization. Do not expose it directly to the public Internet. Use trusted LAN/VPN/access-control boundaries until a replacement API introduces proper identity, authorization and audit controls.
+The inherited application does not implement application-level authentication and authorization. The password prompt in the UI is checked only in the browser against a constant embedded in the frontend bundle; it is not a security control. Do not expose it directly to the public Internet. Use trusted LAN/VPN/access-control boundaries until a replacement API introduces proper identity, authorization and audit controls.
 
 ## Reporting
 

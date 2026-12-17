@@ -70,16 +70,19 @@ filial1.*    filial7.*   ...
 .
 ├── setup-host.sh              ← один раз готовит host: shared network + Traefik
 ├── deploy.sh                  ← разворачивает один filial stack
+├── backup.sh                  ← дамп БД одного филиала (gzip, ротация)
 ├── docker-compose.yml         ← один шаблон для всех филиалов
 ├── Dockerfile                 ← образ inherited Node.js workload
 ├── .env.example               ← пример несекретной конфигурации
 ├── .gitattributes             ← единые LF/CRLF правила
 ├── .dockerignore              ← исключает secrets/docs/dumps из image context
 ├── db/
-│   └── init-demo.sql          ← только synthetic demo data
+│   ├── init-demo.sql          ← только synthetic demo data
+│   └── 010-app-grants.sh      ← при первой инициализации сужает права appuser до DML
 ├── psih/                      ← inherited legacy application
 │   ├── index.js
 │   ├── package.json
+│   ├── package-lock.json      ← зафиксированные версии зависимостей (npm ci)
 │   └── public/                ← sanitized Angular build
 ├── secrets/
 │   └── .gitkeep               ← реальные пароли никогда не коммитятся
@@ -334,36 +337,70 @@ docker ps --format "table {{.Names}}\t{{.Status}}" | grep filial
 - Пароль: содержимое файла `secrets/filial7_db_password.txt`
 - База данных: `psihdispbaza`
 
+Вход под `root` через Adminer невозможен намеренно: `root` существует только как `root@localhost` (`MYSQL_ROOT_HOST=localhost`).
+
+### Права пользователя БД
+
+| Учётная запись | Откуда | Права |
+|---|---|---|
+| `appuser@%` | API, Adminer | только `SELECT, INSERT, UPDATE, DELETE` на `psihdispbaza` |
+| `root@localhost` | только изнутри контейнера `db` | полные (бэкап, восстановление, миграции) |
+
+Для **новых** volume это настраивается автоматически (`MYSQL_ROOT_HOST` и `db/010-app-grants.sh`). Init-скрипты MySQL выполняются только на пустом volume, поэтому на **уже развёрнутых** филиалах права нужно один раз сузить вручную:
+
+```bash
+docker compose --env-file .env.filial7 -p filial7 exec -T db bash -c \
+  'mysql --defaults-extra-file=<(printf "[client]\nuser=root\npassword=%s\n" "$(cat /run/secrets/db_root_password)")' <<'SQL'
+REVOKE ALL PRIVILEGES ON `psihdispbaza`.* FROM 'appuser'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `psihdispbaza`.* TO 'appuser'@'%';
+DROP USER IF EXISTS 'root'@'%';
+FLUSH PRIVILEGES;
+SQL
+```
+
+Команда идемпотентна и не требует перезапуска API.
+
 ### Подключение через терминал
 ```bash
 docker compose --env-file .env.filial7 -p filial7 exec db \
   mysql -u appuser -p"$(cat ./secrets/filial7_db_password.txt)" psihdispbaza
 ```
 
-### Сделать дамп одного филиала
+### Резервное копирование: `backup.sh`
+
 ```bash
-docker compose --env-file .env.filial7 -p filial7 exec db mysqldump \
-  -u root -p"$(cat ./secrets/filial7_db_root_password.txt)" \
-  psihdispbaza > backup_filial7_$(date +%Y%m%d).sql
+sudo ./backup.sh 7
+# ==> Dumping filial7 to /var/backups/dispancer/filial7/filial7_20261217-023000.sql.gz
+#     OK: 1.2M
 ```
 
-### Сделать дамп всех филиалов
-```bash
-for f in ./secrets/filial*_db_root_password.txt; do
-  id=$(basename "$f" | grep -oP '(?<=filial)\d+')
-  echo "Дамп filial${id}..."
-  docker compose --env-file ".env.filial${id}" -p "filial${id}" exec db mysqldump \
-    -u root -p"$(cat "$f")" psihdispbaza \
-    > "backup_filial${id}_$(date +%Y%m%d).sql"
-done
+Скрипт:
+- делает консистентный дамп (`--single-transaction`) без остановки API;
+- читает пароль root внутри контейнера, пароль не попадает в `ps` и историю shell;
+- сжимает дамп, проверяет gzip и маркер `-- Dump completed`, и только потом переименовывает файл из `.partial`;
+- создаёт каталоги и файлы с правами `700`/`600`;
+- удаляет дампы этого филиала старше `BACKUP_KEEP_DAYS` (по умолчанию 14; `0` отключает удаление).
+
+Каталог задаётся через `BACKUP_DIR` (по умолчанию `/var/backups/dispancer`). Храните бэкапы **вне репозитория** и копируйте их на другой носитель: бэкап на том же диске не спасает от потери сервера.
+
+Ежедневно по cron (`sudo crontab -e`):
+
+```cron
+30 2 * * * /opt/DispancerToContainer/backup.sh 1 >>/var/log/dispancer-backup.log 2>&1
+35 2 * * * /opt/DispancerToContainer/backup.sh 2 >>/var/log/dispancer-backup.log 2>&1
 ```
 
-### Восстановить из дампа
+### Восстановить из бэкапа
+
+Дамп содержит `CREATE DATABASE`/`USE`, поэтому имя БД указывать не нужно. Восстановление перезаписывает таблицы `users` и `archive`; перед ним сделайте свежий `./backup.sh 7`.
+
 ```bash
-docker compose --env-file .env.filial7 -p filial7 exec -T db \
-  mysql -u root -p"$(cat ./secrets/filial7_db_root_password.txt)" \
-  psihdispbaza < backup_filial7_20260419.sql
+gunzip -c /var/backups/dispancer/filial7/filial7_20261217-023000.sql.gz \
+  | docker compose --env-file .env.filial7 -p filial7 exec -T db bash -c \
+    'mysql --defaults-extra-file=<(printf "[client]\nuser=root\npassword=%s\n" "$(cat /run/secrets/db_root_password)")'
 ```
+
+`-T` обязателен: без него Docker выделяет TTY и портит поток данных.
 
 ### Сохранить пароли в зашифрованный архив
 ```bash
@@ -470,7 +507,13 @@ RUN chown -R node:node .   # . = текущий WORKDIR
 - Пароли хранятся в файлах (`secrets/`), а не в `.env` или образе
 - БД не пробрасывает порты наружу — доступна только внутри сети `internal`
 - API запускается от непривилегированного пользователя `node` (не root)
-- Приложение подключается к БД от `appuser`, не от `root`
+- Приложение подключается к БД от `appuser`, у которого есть только `SELECT/INSERT/UPDATE/DELETE`
+- `root` доступен только как `root@localhost` изнутри контейнера БД
+- API работает с `NODE_ENV=production` и общим обработчиком ошибок: stack trace не уходит клиенту
+- значения полей принимаются только скалярные (строка/число/boolean/null), лишние поля отклоняются
+- PATCH/DELETE несуществующей записи возвращают `404`, а не ложный успех
+- зависимости зафиксированы `package-lock.json` и ставятся через `npm ci`
+- есть `backup.sh` с проверкой целостности и ротацией; CI проверяет, что дамп создаётся
 - значения SQL-запросов параметризованы
 - dynamic table names ограничены allowlist `users/archive`
 - writable columns ограничены allowlist
@@ -483,7 +526,7 @@ RUN chown -R node:node .   # . = текущий WORKDIR
 | Пароли БД | `secrets/*.txt` | Не попадают в env, образ, логи |
 | Конфигурация | `.env.filialN` | Локальная runtime-конфигурация, не в git |
 | Исходный код | git | Без паролей и секретов |
-| Дампы БД | Отдельно, зашифровано | Содержат чувствительные данные |
+| Дампы БД | `BACKUP_DIR` вне репозитория + копия на другом носителе | Содержат чувствительные данные |
 | Бекап секретов | Password manager или зашифрованный архив | На случай потери сервера |
 
 ### .gitignore — обязательные строки

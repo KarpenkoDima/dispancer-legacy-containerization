@@ -12,5 +12,6 @@ README.md
 SECURITY.md
 *.sql
 *.md
-node_modules/
+**/node_modules
+backups/
 psih/public/assets/psihDispBaza*.json

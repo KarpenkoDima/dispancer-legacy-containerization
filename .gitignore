@@ -11,6 +11,8 @@ secrets/*
 *.pfx
 
 # Real database dumps / backups
+backups/
+*.sql.gz
 *.dump
 *.bak
 backup_*.sql

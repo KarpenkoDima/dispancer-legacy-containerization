@@ -5,11 +5,14 @@ services:
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE}
       MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+      # root may log in only from inside the DB container, never over the network.
+      MYSQL_ROOT_HOST: localhost
       MYSQL_USER: ${DB_USER}
       MYSQL_PASSWORD_FILE: /run/secrets/db_password
     volumes:
       - legacy_db_data:/var/lib/mysql
       - ${INIT_SQL_FILE}:/docker-entrypoint-initdb.d/001-init.sql:ro
+      - ./db/010-app-grants.sh:/docker-entrypoint-initdb.d/010-app-grants.sh:ro
     networks:
       - internal
     healthcheck:

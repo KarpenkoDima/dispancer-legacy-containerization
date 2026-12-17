@@ -21,13 +21,29 @@ jobs:
         run: node --check psih/index.js
 
       - name: Validate Bash
-        run: bash -n deploy.sh
+        run: |
+          for f in *.sh db/*.sh; do bash -n "$f"; done
+
+      - name: Scripts must be executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad="$(git ls-files -s deploy.sh setup-host.sh backup.sh | awk '$1 != "100755" {print $4}')"
+          if [[ -n "$bad" ]]; then
+            echo "Not executable in Git (run: git update-index --chmod=+x <file>):"
+            echo "$bad"
+            exit 1
+          fi
 
       - name: ShellCheck
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck deploy.sh
+          shellcheck *.sh db/*.sh
+
+      - name: Lock file matches package.json
+        working-directory: psih
+        run: npm ci --omit=dev --ignore-scripts --dry-run --no-audit --no-fund
 
       - name: Reject sensitive artifact names
         shell: bash
@@ -56,3 +72,104 @@ jobs:
 
       - name: Build API image
         run: docker build -t dispancer-containerization-ci .
+
+  e2e:
+    # Deploys two filials exactly as the README describes and checks the API
+    # through Traefik. Catches runtime failures that `config`/`build` cannot.
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare host
+        run: ./setup-host.sh
+
+      - name: Deploy filial 1 and filial 2
+        run: |
+          ./deploy.sh 1
+          ./deploy.sh 2
+
+      - name: Smoke-test API through Traefik
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Traefik registers a router shortly after the container turns healthy.
+          for f in 1 2; do
+            for _ in {1..20}; do
+              curl -fsS -H "Host: filial$f.dispancer.local" http://127.0.0.1/health/ready && break
+              sleep 1
+            done
+          done
+
+          req() { # expected-status method path [json-body]
+            local expected="$1" method="$2" path="$3" code
+            local data=()
+            if [[ $# -ge 4 ]]; then data=(--data "$4"); fi
+            code="$(curl -sS -o /tmp/body -w '%{http_code}' -X "$method" \
+              -H 'Host: filial1.dispancer.local' -H 'Content-Type: application/json' \
+              "${data[@]}" "http://127.0.0.1$path")"
+            echo "$method $path -> $code"
+            if [[ "$code" != "$expected" ]]; then
+              echo "expected $expected, body:"; cat /tmp/body; echo
+              exit 1
+            fi
+          }
+
+          req 200 GET    /health/live
+          req 200 GET    /users
+          req 200 GET    /archive
+          req 200 GET    /some/angular/route
+          req 200 POST   /add '{"lastName":"CI","name":"Test"}'
+          req 400 POST   /add '{"lastName":{"nested":"object"}}'
+          req 400 POST   /add '{"id":5}'
+          req 400 POST   /add '{bad json'
+          if grep -q 'node_modules' /tmp/body; then echo "stack trace leaked"; exit 1; fi
+          req 200 PATCH  '/add?location=users&id=1' '{"name":"Updated"}'
+          req 404 PATCH  '/add?location=users&id=999999' '{"name":"Nobody"}'
+          req 400 PATCH  '/add?location=secret&id=1' '{"name":"X"}'
+          req 404 DELETE '/users?location=archive&id=999999'
+          req 200 DELETE '/users?location=archive&id=1'
+
+          # Tenants are isolated: filial2 still has its own untouched archive row.
+          curl -fsS -H 'Host: filial2.dispancer.local' http://127.0.0.1/archive | grep -q 'DEMO-A01'
+
+      - name: Least-privilege DB accounts
+        shell: bash
+        run: |
+          set -euo pipefail
+          grants="$(printf '%s\n' \
+              "SHOW GRANTS FOR 'appuser'@'%';" \
+              "SELECT CONCAT(user, '@', host) FROM mysql.user WHERE user = 'root';" \
+            | docker compose --env-file .env.filial1 -p filial1 exec -T db bash -c \
+              'mysql --defaults-extra-file=<(printf "[client]\nuser=root\npassword=%s\n" "$(cat /run/secrets/db_root_password)") -N')"
+          echo "$grants"
+          grep -q 'GRANT SELECT, INSERT, UPDATE, DELETE ON `psihdispbaza`' <<<"$grants"
+          if grep -q 'ALL PRIVILEGES' <<<"$grants"; then echo "appuser still has ALL PRIVILEGES"; exit 1; fi
+          if grep -qx 'root@%' <<<"$grants"; then echo "root is reachable over the network"; exit 1; fi
+
+      - name: API survives a database restart
+        run: |
+          docker compose --env-file .env.filial1 -p filial1 restart db
+          for _ in $(seq 1 30); do
+            curl -fsS -H 'Host: filial1.dispancer.local' http://127.0.0.1/health/ready && exit 0
+            sleep 2
+          done
+          exit 1
+
+      - name: Backup produces a restorable dump
+        run: |
+          BACKUP_DIR="$RUNNER_TEMP/backups" ./backup.sh 1
+          dump="$(ls "$RUNNER_TEMP"/backups/filial1/filial1_*.sql.gz)"
+          gzip -dc "$dump" | grep -q 'CREATE TABLE `users`'
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          for f in 1 2; do
+            docker compose --env-file .env.filial$f -p filial$f ps || true
+            docker compose --env-file .env.filial$f -p filial$f logs --tail=200 || true
+          done
+          docker logs traefik-gateway --tail=200 || true

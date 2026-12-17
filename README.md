@@ -56,7 +56,7 @@ The deployment model has been validated with **two filial stacks running simulta
 | Separate local installations | One Docker host with multiple Compose projects |
 | Manual routing/ports | Host-based routing through shared Traefik |
 | Local credentials/configuration | Per-filial generated secret files |
-| Production database dumps | Kept outside Git and mounted only during initialization |
+| Production database dumps | Kept outside Git; read-only mount, applied only to an empty volume |
 
 Phase 1 intentionally solves the **operational problem first** instead of rewriting the legacy application.
 
@@ -102,14 +102,19 @@ Important properties:
 .
 ├── .github/workflows/ci.yml
 ├── db/
-│   └── init-demo.sql             # sanitized schema + synthetic demo data
+│   ├── init-demo.sql             # sanitized schema + synthetic demo data
+│   └── 010-app-grants.sh         # first-init: least-privilege DB grants
 ├── docs/
 │   ├── DEPLOYMENT.ru.md
 │   ├── LEGACY_LIMITATIONS.md
+│   ├── MIGRATION_STORY.ru.md
+│   ├── ProblemWithPorts.md
+│   ├── PUBLISHING.md
 │   └── textbook.md
 ├── psih/                         # inherited legacy workload
 │   ├── index.js
 │   ├── package.json
+│   ├── package-lock.json         # pinned dependencies (npm ci)
 │   └── public/                   # pre-built Angular frontend
 ├── secrets/
 │   └── .gitkeep                  # real secret files are ignored
@@ -118,7 +123,8 @@ Important properties:
 ├── Dockerfile
 ├── docker-compose.yml
 ├── setup-host.sh                 # one-time host preparation
-└── deploy.sh                     # deploy one isolated filial
+├── deploy.sh                     # deploy one isolated filial
+└── backup.sh                     # verified, rotated DB dump of one filial
 ```
 
 # Deployment example — Dispancer 1
@@ -354,7 +360,18 @@ Password: contents of secrets/filial1_db_password.txt
 Database: psihdispbaza
 ```
 
-Adminer should be enabled only for controlled maintenance.
+Adminer should be enabled only for controlled maintenance. `appuser` can only read and modify rows (`SELECT/INSERT/UPDATE/DELETE`); MySQL `root` exists only as `root@localhost` inside the DB container, so it cannot log in through Adminer.
+
+> Filials deployed before this hardening keep their old grants, because MySQL init scripts only run on an empty volume. Apply the one-time SQL from [DEPLOYMENT.ru.md → «Права пользователя БД»](docs/DEPLOYMENT.ru.md#права-пользователя-бд).
+
+## 10. Backups
+
+```bash
+sudo ./backup.sh 1
+# -> /var/backups/dispancer/filial1/filial1_YYYYmmdd-HHMMSS.sql.gz
+```
+
+The dump is consistent (`--single-transaction`), verified before it is kept, stored with `600` permissions and rotated after `BACKUP_KEEP_DAYS` (default 14). Override the location with `BACKUP_DIR=/path`. Schedule it with cron and copy the files to another machine. Restore instructions: [DEPLOYMENT.ru.md](docs/DEPLOYMENT.ru.md#восстановить-из-бэкапа).
 
 # Deploying the second filial
 
@@ -466,7 +483,7 @@ This repository improves deployment and isolation, but it does not claim that th
 
 Known legacy limitations include:
 
-- no modern application-level authentication/authorization;
+- no modern application-level authentication/authorization (the UI password prompt is client-side only);
 - legacy list endpoints return complete tables rather than paginated data;
 - the sample gateway currently uses HTTP;
 - Adminer is intended only for controlled maintenance;

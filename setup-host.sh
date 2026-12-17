@@ -60,9 +60,9 @@ if [[ "$STATE" != "running" ]]; then
   exit 1
 fi
 
-if ! docker network inspect "$SHARED_NETWORK" \
-  --format '{{range .Containers}}{{println .Name}}{{end}}' \
-  | grep -Fxq "$GATEWAY_CONTAINER"; then
+NETWORK_MEMBERS="$(docker network inspect "$SHARED_NETWORK" \
+  --format '{{range .Containers}}{{println .Name}}{{end}}')"
+if ! grep -Fxq "$GATEWAY_CONTAINER" <<<"$NETWORK_MEMBERS"; then
   fail "Traefik is running but is not attached to '$SHARED_NETWORK'."
 fi
 

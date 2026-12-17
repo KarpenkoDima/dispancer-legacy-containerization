@@ -64,6 +64,23 @@ const TABLE_COLUMNS = {
 
 const ALLOWED_TABLES = new Set(Object.keys(TABLE_COLUMNS));
 
+// Columns are plain VARCHARs. Objects and arrays would be stringified by the driver
+// (e.g. "[object Object]") or rejected by MySQL, so only scalar JSON values are accepted.
+const isScalarValue = (value) =>
+  value === null ||
+  typeof value === 'string' ||
+  typeof value === 'boolean' ||
+  (typeof value === 'number' && Number.isFinite(value));
+
+// Errors caused by client input, not by the server: report them as 400.
+const CLIENT_DB_ERRORS = new Set([
+  'ER_DATA_TOO_LONG',
+  'ER_TRUNCATED_WRONG_VALUE',
+  'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+  'WARN_DATA_TRUNCATED'
+]);
+const dbErrorStatus = (error) => (CLIENT_DB_ERRORS.has(error.code) ? 400 : 500);
+
 const sanitizePayload = (input, table) => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return null;
@@ -74,7 +91,7 @@ const sanitizePayload = (input, table) => {
 
   const sanitized = {};
   for (const [key, value] of Object.entries(input)) {
-    if (!allowedColumns.has(key)) {
+    if (!allowedColumns.has(key) || !isScalarValue(value)) {
       return null;
     }
     sanitized[key] = value;
@@ -110,7 +127,7 @@ app.post('/add', (req, res) => {
   pool.query('INSERT INTO users SET ?', data, (error) => {
     if (error) {
       console.error('Insert failed:', error.message);
-      return res.status(500).json({ success: false });
+      return res.status(dbErrorStatus(error)).json({ success: false });
     }
     return res.json({ success: true });
   });
@@ -135,10 +152,13 @@ app.patch('/add', (req, res) => {
   const values = [...Object.values(data), id];
   const sql = `UPDATE \`${location}\` SET ${fields} WHERE id = ?`;
 
-  pool.query(sql, values, (error) => {
+  pool.query(sql, values, (error, result) => {
     if (error) {
       console.error('Update failed:', error.message);
-      return res.status(500).json({ success: false });
+      return res.status(dbErrorStatus(error)).json({ success: false });
+    }
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, error: 'Not found' });
     }
     return res.json({ success: true });
   });
@@ -176,10 +196,13 @@ app.delete('/users', (req, res) => {
   }
 
   const sql = `DELETE FROM \`${location}\` WHERE id = ?`;
-  pool.query(sql, [id], (error) => {
+  pool.query(sql, [id], (error, result) => {
     if (error) {
       console.error('Delete failed:', error.message);
       return res.status(500).json({ message: 'FALSE' });
+    }
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: 'FALSE', error: 'Not found' });
     }
     return res.json({ message: 'TRUE' });
   });
@@ -189,6 +212,18 @@ app.delete('/users', (req, res) => {
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Last-resort error handler: never send stack traces or internal paths to clients.
+// eslint-disable-next-line no-unused-vars
+app.use((error, _req, res, _next) => {
+  const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500
+    ? error.status
+    : 500;
+  if (status === 500) {
+    console.error('Unhandled request error:', error);
+  }
+  res.status(status).json({ success: false, error: status === 500 ? 'Internal error' : 'Bad request' });
 });
 
 const server = app.listen(port, () => {
